@@ -17,6 +17,24 @@ Monitor server health and inspect essential system and service information from 
 
 ---
 
+## 📸 Screenshots
+
+The dashboard is designed for desktop and mobile screens. The screenshots below show its six main sections.
+
+<div align="center">
+
+| Home | Updates |
+|:---:|:---:|
+| ![Home dashboard](screenshots/home.webp.webp) | ![Updates](screenshots/updates.webp) |
+| **Services** | **Network** |
+| ![Services](screenshots/services.webp) | ![Network](screenshots/network.webp) |
+| **Storage** | **More** |
+| ![Storage](screenshots/storage.webp) | ![More](screenshots/more.webp) |
+
+</div>
+
+---
+ 
 ## ✨ Features
 
 - **System overview** — CPU, memory, disk usage and uptime.
