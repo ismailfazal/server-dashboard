@@ -10,6 +10,7 @@ Monitor server health and inspect essential system and service information from 
 [![Rust](https://img.shields.io/badge/Rust-1.101.0-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](https://www.debian.org/)
+[![Cloudflare Access](https://img.shields.io/badge/Protected%20by-Cloudflare%20Access-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://www.cloudflare.com/zero-trust/products/access/)
 
 [**Install**](#-quick-install) · [**Features**](#-features) · [**Configuration**](#-configuration) · [**Security**](#-security) · [**Report an issue**](https://github.com/ismailfazal/server-dashboard/issues)
 
