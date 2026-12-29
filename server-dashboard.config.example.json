@@ -4,5 +4,7 @@
   "sites": [],
   "services": [],
   "healthServices": [],
-  "safetyServices": ["ssh"]
+  "safetyServices": ["ssh"],
+  "accessTeamDomain": "https://YOUR-TEAM.cloudflareaccess.com",
+  "accessAudience": "YOUR-CLOUDFLARE-ACCESS-APPLICATION-AUD"
 }
