@@ -161,6 +161,8 @@ cp ../server-dashboard.config.example.json ./server-dashboard.config.json
 
 Review and edit `server-dashboard.config.json` for the target host. The backend reads the configuration path from `SERVER_DASHBOARD_CONFIG`; if it is not set, it looks for `server-dashboard.config.json` in the working directory.
 
+Set `accessTeamDomain` to your Cloudflare Zero Trust team URL (for example, `https://YOUR-TEAM.cloudflareaccess.com`) and `accessAudience` to the AUD tag for this dashboard's Access application. Find the AUD tag under **Zero Trust → Access controls → Applications → your dashboard application → Additional settings**. Both values are required. The example file contains placeholders; replace them before starting the service. The dashboard will reject protected requests if they are missing or invalid.
+
 Run:
 
 ```sh
@@ -175,7 +177,7 @@ This dashboard exposes sensitive host inventory and includes privileged operatio
 
 - Do not expose the backend directly to the public internet.
 - Restrict origin access at the firewall and reverse proxy. Use a strong identity-aware access layer such as Cloudflare Access.
-- The current `/api/security-status` endpoint only reports whether the Cloudflare Access JWT header is present. **It does not validate the JWT signature, issuer, audience, or expiry.** Do not treat that endpoint as authentication.
+- The backend validates the `Cf-Access-Jwt-Assertion` header on every dashboard route (except the minimal health endpoint). It verifies the RS256 signature against Cloudflare's rotating JWKS, checks the configured issuer and application audience, and enforces token expiry and not-before claims. If validation settings are missing or signing keys cannot be loaded, protected routes fail closed.
 - The POST request-origin guard is a browser request check, not user authentication or authorization.
 - Run the service with the minimum operating-system privileges required. Review every command and endpoint before enabling update or restart functions.
 - Keep live configuration, credentials, tokens, private keys, logs, and host-specific data out of Git.
