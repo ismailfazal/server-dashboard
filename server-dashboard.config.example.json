@@ -1,0 +1,8 @@
+{
+  "port": 8788,
+  "diskRoots": ["/", "/boot/efi"],
+  "sites": [],
+  "services": [],
+  "healthServices": [],
+  "safetyServices": ["ssh"]
+}

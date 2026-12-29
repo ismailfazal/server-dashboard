@@ -1,0 +1,16 @@
+/target/
+**/target/
+server-dashboard.config.json
+.env
+.env.*
+!.env.example
+*.log
+*.pid
+*.sock
+.DS_Store
+Thumbs.db
+*.bak
+*.tmp
+*.tar
+*.tar.gz
+*.zip
