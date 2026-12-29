@@ -228,7 +228,6 @@ server-dashboard/
 │   │   └── main.rs
 │   ├── Cargo.toml
 │   └── Cargo.lock
-├── ops-dashboard.mjs
 ├── rust-toolchain.toml
 ├── server-dashboard.config.example.json
 ├── LICENSE
