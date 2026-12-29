@@ -80,10 +80,9 @@ cd "$WORK_DIR/source/rust-backend"
 cargo +"$RUST_VERSION" build --locked --release
 
 echo "==> Installing application"
-sudo install -d -m 0755 "$INSTALL_DIR/rust-backend" "$INSTALL_DIR/deployments/production"
+sudo install -d -m 0755 "$INSTALL_DIR/rust-backend"
 sudo install -m 0644 "$WORK_DIR/source/frontend/index.html" "$INSTALL_DIR/index.html"
 sudo install -m 0644 "$WORK_DIR/source/server-dashboard.config.example.json" "$INSTALL_DIR/server-dashboard.config.json"
-sudo install -m 0644 "$WORK_DIR/source/deployments/production/index.html" "$INSTALL_DIR/deployments/production/index.html"
 sudo install -m 0755 "$WORK_DIR/source/rust-backend/target/release/server-dashboard" "$INSTALL_DIR/rust-backend/server-dashboard"
 sudo chown -R "$(id -u):$(id -g)" "$INSTALL_DIR"
 
@@ -224,9 +223,6 @@ server-dashboard/
 ├── .github/
 ├── frontend/
 │   └── index.html
-├── deployments/
-│   └── production/
-│       └── index.html
 ├── rust-backend/
 │   ├── src/
 │   │   └── main.rs
