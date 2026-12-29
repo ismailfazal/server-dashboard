@@ -1,64 +1,65 @@
+<div align="center">
+
 # Server Dashboard
 
-**Version:** 1.0.0  
-**Status:** Initial source release  
-**Primary stack:** Rust, Axum, HTML/CSS/JavaScript
+**A self-hosted Linux server dashboard built with Rust.**
 
-A self-hosted dashboard for viewing server health and operational information from a browser. This repository contains the recovered VPS source snapshot for the dashboard, including the Rust API, the current dashboard interface, the separate production interface, and the operations helper.
+Monitor server health and inspect essential system and service information from a clean, responsive web interface.
 
-## Repository contents
+[![Version](https://img.shields.io/badge/version-1.0.0-2563eb?style=for-the-badge)](https://github.com/ismailfazal/server-dashboard)
+[![Rust](https://img.shields.io/badge/Rust-1.101.0-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/github/license/ismailfazal/server-dashboard?style=for-the-badge)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](https://www.debian.org/)
 
-| Path | Purpose |
-|---|---|
-| `frontend/index.html` | Dashboard interface from the staging source snapshot |
-| `rust-backend/` | Rust/Axum backend and locked dependencies |
-| `rust-toolchain.toml` | Rust toolchain used by the project |
-| `server-dashboard.config.example.json` | Example runtime configuration |
-| `deployments/production/index.html` | Separate interface recovered from the production deployment |
-| `ops-dashboard.mjs` | Operations helper recovered from the production deployment |
+[**Install**](#-quick-install) · [**Features**](#-features) · [**Configuration**](#-configuration) · [**Security**](#-security) · [**Report an issue**](https://github.com/ismailfazal/server-dashboard/issues)
 
-The duplicate staging copy at `server-dashboard-dash-test/app/index.html` was byte-identical to `server-dashboard-dash-test/src/index.html`; it is represented once in this repository.
+</div>
 
-## Features
+---
 
-The recovered backend provides endpoints for server health and overview data, CPU and memory, disk usage, network activity, services, listening ports, processes, Docker, configured sites, server location, speed tests, package updates, restart checks, and controlled restart operations.
+## ✨ Features
 
-The frontend is a static HTML application served by the Rust backend. The backend defaults to port `8788` and binds to `127.0.0.1`.
+- **System overview** — CPU, memory, disk usage and uptime.
+- **Service monitoring** — inspect system services and their current state.
+- **Network visibility** — review network interfaces, traffic and listening ports.
+- **Process information** — inspect running processes.
+- **Docker visibility** — view Docker status and container information where available.
+- **Site monitoring** — configure the sites and services you want to track.
+- **Server location** — display the server's public IP and approximate geolocation.
+- **Operational tools** — supported update and restart workflows, subject to host permissions.
+- **Responsive interface** — designed for desktop and mobile browsers.
+- **Cloudflare Access verification** — validates Access JWT signatures, issuer, audience and token lifetime at the backend.
 
-## Requirements
+> Available data and actions depend on the Linux distribution, installed system tools, configuration and permissions granted to the service.
 
-- Linux host with the system tools required by the enabled dashboard endpoints.
-- Rust toolchain specified in `rust-toolchain.toml`.
-- A reverse proxy if the dashboard must be reached remotely.
-- Appropriate operating-system permissions for the information and operations that the backend must access.
+## 🚀 Quick install
 
-## Install on Ubuntu or Debian
+**Supported systems:** Ubuntu and Debian with systemd.
 
-The following single command installs the required packages, installs the Rust toolchain specified by this repository, builds the dashboard, creates a systemd service, and starts it.
+The installer installs the required packages and Rust toolchain, builds the application, creates a systemd service and starts it.
 
-Run it as a **normal sudo-enabled user**. Do not run the command from a root shell.
+Run this single command as a normal user with `sudo` access:
 
 ```bash
 bash <<'INSTALL'
 set -euo pipefail
 
 REPO="https://github.com/ismailfazal/server-dashboard.git"
-BRANCH="main"
 INSTALL_DIR="/opt/server-dashboard"
 SERVICE_NAME="server-dashboard"
 RUST_VERSION="1.101.0"
 
 if [ "$(id -u)" -eq 0 ]; then
-  echo "Run this installer as a normal user with sudo access, not as root."
+  echo "Run this installer as a normal user with sudo access."
   exit 1
 fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
-  echo "This installer supports Ubuntu and Debian only."
+  echo "Ubuntu or Debian with apt is required."
   exit 1
 fi
 
-echo "==> Installing system packages"
+echo "==> Installing system dependencies"
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git build-essential pkg-config
 
@@ -66,30 +67,24 @@ echo "==> Installing Rust"
 if ! command -v rustup >/dev/null 2>&1; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 fi
-# Load Cargo for this shell.
 . "$HOME/.cargo/env"
-
 rustup toolchain install "$RUST_VERSION" --profile minimal
-rustup default "$RUST_VERSION"
 
 echo "==> Downloading source"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
-git clone --depth 1 --branch "$BRANCH" "$REPO" "$WORK_DIR/source"
+git clone --depth 1 https://github.com/ismailfazal/server-dashboard.git "$WORK_DIR/source"
 
-echo "==> Building release binary"
+echo "==> Building release"
 cd "$WORK_DIR/source/rust-backend"
 cargo +"$RUST_VERSION" build --locked --release
 
-echo "==> Installing application files"
-sudo install -d -m 0755 "$INSTALL_DIR/rust-backend"
-sudo install -d -m 0755 "$INSTALL_DIR/deployments/production"
+echo "==> Installing application"
+sudo install -d -m 0755 "$INSTALL_DIR/rust-backend" "$INSTALL_DIR/deployments/production"
 sudo install -m 0644 "$WORK_DIR/source/frontend/index.html" "$INSTALL_DIR/index.html"
 sudo install -m 0644 "$WORK_DIR/source/server-dashboard.config.example.json" "$INSTALL_DIR/server-dashboard.config.json"
 sudo install -m 0644 "$WORK_DIR/source/deployments/production/index.html" "$INSTALL_DIR/deployments/production/index.html"
 sudo install -m 0755 "$WORK_DIR/source/rust-backend/target/release/server-dashboard" "$INSTALL_DIR/rust-backend/server-dashboard"
-
-echo "==> Setting ownership"
 sudo chown -R "$(id -u):$(id -g)" "$INSTALL_DIR"
 
 echo "==> Creating systemd service"
@@ -122,73 +117,149 @@ sudo systemctl enable --now "$SERVICE_NAME"
 
 echo
 echo "Installation complete."
-echo "Dashboard URL: http://127.0.0.1:8788"
-echo "Service status:"
-sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
-echo
-echo "Check the API: curl -fsS http://127.0.0.1:8788/api/health"
+echo "Service: $SERVICE_NAME"
+echo "Local address: http://127.0.0.1:8788"
 echo "Configuration: $INSTALL_DIR/server-dashboard.config.json"
 echo "Logs: sudo journalctl -u $SERVICE_NAME -f"
+echo
+echo "IMPORTANT: Configure Cloudflare Access settings before remote use."
 INSTALL
 ```
 
 ### After installation
 
-- The service listens on `127.0.0.1:8788`. It is not exposed directly to the internet.
-- Review `/opt/server-dashboard/server-dashboard.config.json` and set the disk roots, sites, and services for your server.
-- To view logs: `sudo journalctl -u server-dashboard -f`
-- To restart: `sudo systemctl restart server-dashboard`
-- To stop: `sudo systemctl stop server-dashboard`
-- To check health: `curl -fsS http://127.0.0.1:8788/api/health`
+The service listens on `127.0.0.1:8788`. It is not exposed directly to the internet.
 
-For remote access, configure a reverse proxy and an identity-aware access layer such as Cloudflare Access. Do not expose port 8788 directly. The dashboard's current JWT-header status endpoint does not validate JWT signatures, issuer, audience, or expiry. The service runs as the installing user and does not grant itself root privileges; some host-management operations may therefore be unavailable unless you separately design and review a least-privilege permission model.
+1. Edit `/opt/server-dashboard/server-dashboard.config.json`.
+2. Configure the Cloudflare Access team domain and application AUD tag (see [Configuration](#-configuration)).
+3. Set the disk roots, sites and services you want to monitor.
+4. Restart the service.
 
-## Build and run
-
-From the repository root:
-
-```sh
-cd rust-backend
-cargo build --release
+```bash
+sudo nano /opt/server-dashboard/server-dashboard.config.json
+sudo systemctl restart server-dashboard
+sudo systemctl status server-dashboard
 ```
 
-Copy the frontend file beside the backend executable (or run the backend with a working directory that contains `index.html`):
+## ⚙️ Configuration
 
-```sh
-cp ../frontend/index.html ./index.html
-cp ../server-dashboard.config.example.json ./server-dashboard.config.json
+The application reads its configuration from the path in `SERVER_DASHBOARD_CONFIG`. The default installation uses:
+
+`/opt/server-dashboard/server-dashboard.config.json`
+
+Example:
+
+```json
+{
+  "port": 8788,
+  "diskRoots": ["/", "/boot/efi"],
+  "sites": [],
+  "services": [],
+  "healthServices": [],
+  "safetyServices": ["ssh"],
+  "accessTeamDomain": "https://YOUR-TEAM.cloudflareaccess.com",
+  "accessAudience": "YOUR-CLOUDFLARE-ACCESS-APPLICATION-AUD"
+}
 ```
 
-Review and edit `server-dashboard.config.json` for the target host. The backend reads the configuration path from `SERVER_DASHBOARD_CONFIG`; if it is not set, it looks for `server-dashboard.config.json` in the working directory.
+| Setting | Description |
+|---|---|
+| `port` | Local backend port. Default: `8788`. |
+| `diskRoots` | Filesystem paths to include in disk usage information. |
+| `sites` | Site names or addresses configured for monitoring. |
+| `services` | Services to include in the dashboard. |
+| `healthServices` | Services used for health checks. |
+| `safetyServices` | Services protected by operational safeguards. |
+| `accessTeamDomain` | Cloudflare Zero Trust team URL, including `https://`. |
+| `accessAudience` | AUD tag for this dashboard's Cloudflare Access application. |
 
-Set `accessTeamDomain` to your Cloudflare Zero Trust team URL (for example, `https://YOUR-TEAM.cloudflareaccess.com`) and `accessAudience` to the AUD tag for this dashboard's Access application. Find the AUD tag under **Zero Trust → Access controls → Applications → your dashboard application → Additional settings**. Both values are required. The example file contains placeholders; replace them before starting the service. The dashboard will reject protected requests if they are missing or invalid.
+Find the AUD tag in **Cloudflare Zero Trust → Access controls → Applications → your dashboard application**.
 
-Run:
+Both Access values are required for protected routes. The backend fails closed if they are missing or invalid.
 
-```sh
+## 🔐 Security
+
+Server Dashboard is an administrative application. Deploy it with a protected origin.
+
+- Keep the backend bound to localhost and do not expose its port directly to the public internet.
+- Put remote access behind Cloudflare Access and restrict direct origin access with your firewall or reverse proxy.
+- The backend verifies the `Cf-Access-Jwt-Assertion` RS256 signature against Cloudflare's JWKS, checks the configured issuer and audience, and validates token time claims.
+- The health endpoint is intentionally available without an Access token. Protect it at the network layer if your deployment requires that.
+- The request-origin guard on POST routes is an additional browser request check. It is not a replacement for authentication or authorization.
+- Run the service with the minimum operating-system permissions required by the features you enable.
+- Do not commit live configuration, credentials, access tokens, private keys or host-specific secrets.
+
+## 🧰 Service management
+
+| Action | Command |
+|---|---|
+| Check status | `sudo systemctl status server-dashboard` |
+| Start | `sudo systemctl start server-dashboard` |
+| Stop | `sudo systemctl stop server-dashboard` |
+| Restart | `sudo systemctl restart server-dashboard` |
+| Follow logs | `sudo journalctl -u server-dashboard -f` |
+| View recent logs | `sudo journalctl -u server-dashboard -n 100 --no-pager` |
+| Health check | `curl -fsS http://127.0.0.1:8788/api/health` |
+
+## 🛠️ Build from source
+
+Requirements: Rust toolchain from `rust-toolchain.toml`, Cargo and the system build dependencies listed in the installer.
+
+```bash
+git clone https://github.com/ismailfazal/server-dashboard.git
+cd server-dashboard/rust-backend
+cargo build --locked --release
+```
+
+Place `frontend/index.html` beside the backend executable, provide a valid configuration file, then run:
+
+```bash
 ./target/release/server-dashboard
 ```
 
-The default listen address is `127.0.0.1:8788`. Keep the service behind a properly configured reverse proxy for remote access.
+## 📁 Project structure
 
-## Security notice
+```text
+server-dashboard/
+├── .github/
+├── frontend/
+│   └── index.html
+├── deployments/
+│   └── production/
+│       └── index.html
+├── rust-backend/
+│   ├── src/
+│   │   └── main.rs
+│   ├── Cargo.toml
+│   └── Cargo.lock
+├── ops-dashboard.mjs
+├── rust-toolchain.toml
+├── server-dashboard.config.example.json
+├── LICENSE
+├── CONTRIBUTING.md
+└── SECURITY.md
+```
 
-This dashboard exposes sensitive host inventory and includes privileged operational endpoints. Treat it as an administrative application.
+## 🗺️ Roadmap
 
-- Do not expose the backend directly to the public internet.
-- Restrict origin access at the firewall and reverse proxy. Use a strong identity-aware access layer such as Cloudflare Access.
-- The backend validates the `Cf-Access-Jwt-Assertion` header on every dashboard route (except the minimal health endpoint). It verifies the RS256 signature against Cloudflare's rotating JWKS, checks the configured issuer and application audience, and enforces token expiry and not-before claims. If validation settings are missing or signing keys cannot be loaded, protected routes fail closed.
-- The POST request-origin guard is a browser request check, not user authentication or authorization.
-- Run the service with the minimum operating-system privileges required. Review every command and endpoint before enabling update or restart functions.
-- Keep live configuration, credentials, tokens, private keys, logs, and host-specific data out of Git.
-- Review the deployment and security model before using this snapshot in production.
+Ideas for future development and improvements are tracked in [GitHub Issues](https://github.com/ismailfazal/server-dashboard/issues).
 
-## Release notes — v1.0.0
+## 🤝 Contributing
 
-This is the first source snapshot published from the VPS backup created on 29 December 2026. It preserves the recovered source files and adds repository documentation. It does not change or redeploy the running VPS services.
+Contributions, bug reports and feature suggestions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-## Source snapshot
+## 📄 License
 
-Backup archive: `server-dashboard-vps-code-20261229.tar.gz`  
-SHA-256: `9dd775bc22fd9cc6ba76f3177b816739c69e31f624947cd066f1dcd858ca9c12`
+Distributed under the license in [LICENSE](LICENSE).
 
+---
+
+<div align="center">
+
+**Server Dashboard · v1.0.0**
+
+Built for clear, practical server visibility.
+
+[⬆ Back to top](#server-dashboard)
+
+</div>
