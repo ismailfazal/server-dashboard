@@ -1,13 +1,15 @@
-use axum::{extract::State, http::{HeaderMap, StatusCode}, response::{Html, IntoResponse}, routing::{get, post}, Json, Router};
+use axum::{body::Body, extract::State, http::{HeaderMap, Request, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::{get, post}, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs, net::SocketAddr, io::Read, process::{Command, Stdio}, sync::{Arc, Mutex, OnceLock}, thread, time::{Duration, Instant}};
 use sysinfo::{Disks, System};
 use tokio::sync::Mutex as AsyncMutex;
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::jwk::JwkSet;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all="camelCase")]
-struct Config { #[serde(default="default_port")] port:u16, #[serde(default="default_roots")] disk_roots:Vec<String>, #[serde(default)] sites:Vec<String>, #[serde(default)] services:Vec<String>, #[serde(default)] health_services:Vec<String>, #[serde(default="default_safety")] safety_services:Vec<String> }
+struct Config { #[serde(default="default_port")] port:u16, #[serde(default="default_roots")] disk_roots:Vec<String>, #[serde(default)] sites:Vec<String>, #[serde(default)] services:Vec<String>, #[serde(default)] health_services:Vec<String>, #[serde(default="default_safety")] safety_services:Vec<String>, #[serde(default)] access_team_domain:String, #[serde(default)] access_audience:String }
 fn default_port()->u16{8788} fn default_roots()->Vec<String>{vec!["/".into()]} fn default_safety()->Vec<String>{vec!["ssh".into()]}
 #[derive(Clone)] struct App { cfg:Config, page:Arc<String>, cpu_prev:Arc<AsyncMutex<(u64,u64)>>, cache:Arc<Mutex<HashMap<String,(Instant,Value)>>> }
 
@@ -32,7 +34,44 @@ fn folder_description(path:&str)->(&'static str,&'static str){let rules:[(&str,&
 fn mem()->Value { let s=fs::read_to_string("/proc/meminfo").unwrap_or_default();let mut m=HashMap::new();for l in s.lines(){if let Some((k,v))=l.split_once(':'){m.insert(k.trim(),v.split_whitespace().next().unwrap_or("0").parse::<u64>().unwrap_or(0)*1024);}}let t=*m.get("MemTotal").unwrap_or(&0);let a=*m.get("MemAvailable").unwrap_or(&0);json!({"total":t,"used":t.saturating_sub(a),"available":a,"percent":if t>0{(100*(t-a)/t)}else{0},"swapTotal":m.get("SwapTotal").unwrap_or(&0),"swapFree":m.get("SwapFree").unwrap_or(&0)})}
 fn cpu_ticks()->(u64,u64){let s=fs::read_to_string("/proc/stat").unwrap_or_default();let v:Vec<u64>=s.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x|x.parse().ok()).collect();let total=v.iter().sum();let idle=v.get(3).copied().unwrap_or(0)+v.get(4).copied().unwrap_or(0);(idle,total)}
 async fn overview(State(a):State<App>)->Json<Value>{let (idle,total)=cpu_ticks();let mut prev=a.cpu_prev.lock().await;let pct=if total>prev.1{100.0*(1.0-(idle.saturating_sub(prev.0) as f64/(total-prev.1) as f64))}else{0.0};*prev=(idle,total);let mut sys=System::new_all();sys.refresh_all();let disks=Disks::new_with_refreshed_list();let ds:Vec<Value>=disks.iter().filter(|d|a.cfg.disk_roots.iter().any(|r|d.mount_point().to_string_lossy()==*r)).map(|d|{let t=d.total_space();let f=d.available_space();json!({"path":d.mount_point().to_string_lossy(),"total":t,"used":t-f,"free":f,"percent":if t>0{(100*(t-f)/t)}else{0}})}).collect();let (rx,tx)=network_rates();Json(json!({"hostname":System::host_name().unwrap_or_default(),"platform":format!("{} {}",System::name().unwrap_or_default(),System::kernel_version().unwrap_or_default()),"arch":std::env::consts::ARCH,"uptime":System::uptime(),"load":{"one":System::load_average().one,"five":System::load_average().five,"fifteen":System::load_average().fifteen},"cpus":sys.cpus().len(),"cpuPercent":pct.round(),"memory":mem(),"disks":ds,"network":{"rxBytesPerSec":rx,"txBytesPerSec":tx},"runtime":"Rust","now":chrono::Utc::now().to_rfc3339()}))}
-async fn security_status(headers:HeaderMap)->Json<Value>{let token=headers.get("cf-access-jwt-assertion").and_then(|v|v.to_str().ok()).map(|v|!v.is_empty()).unwrap_or(false);Json(json!({"accessJwtHeaderPresent":token,"note":"Header presence is a signal only. The JWT signature, issuer and audience are not validated by this endpoint."}))}
+async fn security_status(State(a):State<App>)->Json<Value>{Json(json!({"accessJwtVerified":true,"issuer":a.cfg.access_team_domain,"audienceConfigured":!a.cfg.access_audience.is_empty(),"algorithm":"RS256"}))}
+
+static ACCESS_JWKS:OnceLock<Mutex<Option<(Instant,JwkSet)>>>=OnceLock::new();
+async fn access_jwks(team:&str)->Result<JwkSet,String>{
+ let cache=ACCESS_JWKS.get_or_init(||Mutex::new(None));
+ if let Ok(guard)=cache.lock(){if let Some((at,set))=&*guard{if at.elapsed()<Duration::from_secs(21600){return Ok(set.clone());}}}
+ let url=format!("{}/cdn-cgi/access/certs",team.trim_end_matches('/'));
+ let client=reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|_|"Access key client unavailable")?;
+ let set=client.get(url).send().await.map_err(|_|"Access signing keys unavailable")?.error_for_status().map_err(|_|"Access signing keys unavailable")?.json::<JwkSet>().await.map_err(|_|"Access signing keys invalid")?;
+ if let Ok(mut guard)=cache.lock(){*guard=Some((Instant::now(),set.clone()));}
+ Ok(set)
+}
+async fn require_access(State(a):State<App>,req:Request<Body>,next:Next)->Response{
+ if req.uri().path()=="/api/health"{return next.run(req).await;}
+ let team=a.cfg.access_team_domain.trim();
+ let audience=a.cfg.access_audience.trim();
+ if team.is_empty()||audience.is_empty(){return (StatusCode::SERVICE_UNAVAILABLE,"Cloudflare Access validation is not configured").into_response();}
+ let parsed=match reqwest::Url::parse(team){Ok(u)=>u,Err(_)=>return (StatusCode::SERVICE_UNAVAILABLE,"Cloudflare Access team domain is invalid").into_response()};
+ if parsed.scheme()!="https"||!parsed.host_str().unwrap_or("").ends_with(".cloudflareaccess.com"){return (StatusCode::SERVICE_UNAVAILABLE,"Cloudflare Access team domain is invalid").into_response();}
+ let token=match req.headers().get("cf-access-jwt-assertion").and_then(|v|v.to_str().ok()){Some(v) if !v.is_empty()=>v,None|Some("")=>return (StatusCode::FORBIDDEN,"Missing Cloudflare Access assertion").into_response(),_=>return (StatusCode::FORBIDDEN,"Invalid Cloudflare Access assertion").into_response()};
+ let header=match decode_header(token){Ok(h) if h.alg==Algorithm::RS256=>h,_=>return (StatusCode::FORBIDDEN,"Invalid Cloudflare Access assertion").into_response()};
+ let kid=match header.kid{Some(k)=>k,None=>return (StatusCode::FORBIDDEN,"Invalid Cloudflare Access assertion").into_response()};
+ let keys=match access_jwks(team).await{Ok(k)=>k,Err(_)=>return (StatusCode::SERVICE_UNAVAILABLE,"Cloudflare Access signing keys are unavailable").into_response()};
+ let jwk=match keys.keys.iter().find(|k|k.common.key_id.as_deref()==Some(kid.as_str())){Some(k)=>k,None=>{
+   if let Some(cache)=ACCESS_JWKS.get(){if let Ok(mut guard)=cache.lock(){*guard=None;}}
+   return (StatusCode::FORBIDDEN,"Unknown Cloudflare Access signing key").into_response()
+ }};
+ let key=match DecodingKey::from_jwk(jwk){Ok(k)=>k,Err(_)=>return (StatusCode::FORBIDDEN,"Cloudflare Access signing key is invalid").into_response()};
+ let mut validation=Validation::new(Algorithm::RS256);
+ validation.set_issuer(&[team]);
+ validation.set_audience(&[audience]);
+ validation.leeway=60;
+ validation.validate_exp=true;
+ validation.validate_nbf=true;
+ if decode::<Value>(token,&key,&validation).is_err(){return (StatusCode::FORBIDDEN,"Cloudflare Access assertion failed validation").into_response();}
+ next.run(req).await
+}
+
 async fn health()->Json<Value>{Json(json!({"ok":true,"service":"server-dashboard","time":chrono::Utc::now().to_rfc3339()}))}
 fn run_json(c:&str,args:&[&str])->Vec<String>{cmd(c,args,5000).lines().map(str::to_string).filter(|x|!x.is_empty()).collect()}
 async fn services(State(a):State<App>)->Json<Value>{Json(cached_sync(&a,"services",Duration::from_secs(120),||{let units=run_json("systemctl",&["list-unit-files","--type=service","--no-legend","--no-pager"]);let active=run_json("systemctl",&["list-units","--type=service","--all","--no-legend","--no-pager"]);let mut map:HashMap<String,Value>=HashMap::new();for l in units{let p:Vec<_>=l.split_whitespace().collect();if let Some(u)=p.first(){if u.ends_with(".service")&&!u.contains("@."){map.insert(u.trim_end_matches(".service").into(),json!({"name":u.trim_end_matches(".service"),"enabled":p.get(1).unwrap_or(&"unknown"),"active":"inactive"}));}}}for l in active{let p:Vec<_>=l.split_whitespace().collect();if let Some(u)=p.first(){if u.ends_with(".service"){let n=u.trim_end_matches(".service");let e=map.entry(n.into()).or_insert(json!({"name":n,"enabled":"static"}));e["active"]=json!(p.get(2).unwrap_or(&"unknown"));}}}for n in &a.cfg.services{map.entry(n.clone()).or_insert(json!({"name":n,"enabled":"unknown","active":"unknown"}));}let mut v:Vec<Value>=map.into_values().collect();v.sort_by_key(|x|x["name"].as_str().unwrap_or("").to_string());for x in &mut v{let name=x["name"].as_str().unwrap_or("").to_string();let category=service_category(&name);x["category"]=json!(category);let health_names=if a.cfg.health_services.is_empty(){vec!["ssh","sshd","docker","caddy","nginx","apache2","fail2ban","sentinelx-cloud-core","postgresql","mariadb","mysql","redis-server"]}else{Vec::new()};x["health"]=json!(a.cfg.health_services.contains(&name)||health_names.contains(&name.as_str()));x["recommended"]=json!(matches!(category,"Security & access"|"Containers"|"Web & proxy"|"Database & cache"|"Applications"|"Messaging & telephony"));}json!(v)}))}
@@ -44,7 +83,7 @@ async fn sites(State(a):State<App>)->Json<Value>{if let Ok(c)=a.cache.lock(){if 
 async fn server_location()->Json<Value>{
  let ip=match reqwest::get("https://ipv4.icanhazip.com").await{Ok(r)=>r.text().await.unwrap_or_default().trim().to_string(),Err(_)=>String::new()};
  let geo=if ip.is_empty(){json!({})}else{match reqwest::get(format!("https://ipwho.is/{}",ip)).await{Ok(r)=>r.json::<Value>().await.unwrap_or(json!({})),Err(_)=>json!({})}};
- Json(json!({"city":geo["city"],"region":geo["region"],"country":geo["country"]}))
+ Json(json!({"ip":ip,"city":geo["city"],"region":geo["region"],"country":geo["country"]}))
 }
 async fn speedtest()->Json<Value>{let c=reqwest::Client::new();let t=Instant::now();let d=c.get("https://speed.cloudflare.com/__down?bytes=5242880").send().await;let dm=t.elapsed().as_millis();let mut down=None;if let Ok(r)=d{if let Ok(b)=r.bytes().await{down=Some((b.len() as f64*8.0/(dm.max(1) as f64)/1000.0).round()/100.0);}}let t=Instant::now();let u=c.post("https://speed.cloudflare.com/__up").body(vec![0u8;1048576]).send().await;let um=t.elapsed().as_millis();let mut up=None;if let Ok(r)=u{if r.status().is_success(){up=Some((1048576.0*8.0/(um.max(1) as f64)/1000.0).round()/100.0);}}Json(json!({"provider":"Cloudflare","downloadMbps":down,"uploadMbps":up,"downloadMs":dm,"uploadMs":um}))}
 async fn updates(headers:HeaderMap)->impl IntoResponse{if !api_post_guard(&headers){return (StatusCode::FORBIDDEN,Json(json!({"error":"Request origin could not be verified"}))).into_response();}cmd("apt-get",&["update"],180000);let s=cmd("apt-get",&["-s","upgrade"],60000);let mut p=Vec::new();let mut r=Vec::new();for l in s.lines(){let x:Vec<_>=l.split_whitespace().collect();if x.first()==Some(&"Inst"){p.push(json!({"name":x.get(1).unwrap_or(&""),"current":"unknown","available":x.last().unwrap_or(&"" )}));}if x.first()==Some(&"Remv"){r.push(json!(x.get(1).unwrap_or(&"")));}}Json(json!({"packages":p,"removals":r})).into_response()}
@@ -53,5 +92,5 @@ async fn restart_check(State(a):State<App>)->Json<Value>{let failed=run_json("sy
 async fn restart(State(a):State<App>,headers:HeaderMap)->impl IntoResponse{if !api_post_guard(&headers){return (StatusCode::FORBIDDEN,Json(json!({"error":"Request origin could not be verified"}))).into_response();}let check=restart_check(State(a)).await.0;if check["safe"]!=true{return (StatusCode::CONFLICT,Json(json!({"error":"Restart blocked","checks":check["checks"]}))).into_response();}let _=Command::new("systemctl").arg("reboot").spawn();(StatusCode::OK,Json(json!({"ok":true,"message":"Restart command accepted"}))).into_response()}
 async fn index(State(a):State<App>)->Html<String>{Html((*a.page).clone())}
 fn api_post_guard(headers:&HeaderMap)->bool{let o=headers.get("origin").and_then(|x|x.to_str().ok()).unwrap_or("");let h=headers.get("host").and_then(|x|x.to_str().ok()).unwrap_or("");headers.get("x-requested-with").and_then(|x|x.to_str().ok())==Some("ServerDashboard")&&!o.is_empty()&&o.split("://").last().unwrap_or("")==h}
-#[tokio::main] async fn main(){let cfgpath=std::env::var("SERVER_DASHBOARD_CONFIG").unwrap_or_else(|_|"server-dashboard.config.json".into());let cfg:Config=fs::read_to_string(cfgpath).ok().and_then(|s|serde_json::from_str(&s).ok()).unwrap_or(Config{port:default_port(),disk_roots:default_roots(),sites:vec![],services:vec![],health_services:vec![],safety_services:default_safety()});let page=fs::read_to_string("index.html").expect("index.html missing");let app=App{cfg:cfg.clone(),page:Arc::new(page),cpu_prev:Arc::new(AsyncMutex::new(cpu_ticks())),cache:Arc::new(Mutex::new(HashMap::new()))};let router=Router::new().route("/",get(index)).route("/api/health",get(health)).route("/api/security-status",get(security_status)).route("/api/overview",get(overview)).route("/api/services",get(services)).route("/api/ports",get(ports)).route("/api/processes",get(processes)).route("/api/docker",get(docker)).route("/api/storage",get(storage)).route("/api/sites",get(sites)).route("/api/server-location",get(server_location)).route("/api/speedtest",get(speedtest)).route("/api/package-updates",post(updates)).route("/api/package-updates/install",post(update_install)).route("/api/restart-check",get(restart_check)).route("/api/restart",post(restart)).with_state(app);let addr:SocketAddr=format!("127.0.0.1:{}",cfg.port).parse().unwrap();let listener=tokio::net::TcpListener::bind(addr).await.unwrap();println!("Server Dashboard listening on {}",addr);axum::serve(listener,router).await.unwrap();}
+#[tokio::main] async fn main(){let cfgpath=std::env::var("SERVER_DASHBOARD_CONFIG").unwrap_or_else(|_|"server-dashboard.config.json".into());let cfg:Config=fs::read_to_string(cfgpath).ok().and_then(|s|serde_json::from_str(&s).ok()).unwrap_or(Config{port:default_port(),disk_roots:default_roots(),sites:vec![],services:vec![],health_services:vec![],safety_services:default_safety()});let page=fs::read_to_string("index.html").expect("index.html missing");let app=App{cfg:cfg.clone(),page:Arc::new(page),cpu_prev:Arc::new(AsyncMutex::new(cpu_ticks())),cache:Arc::new(Mutex::new(HashMap::new()))};let router=Router::new().route("/",get(index)).route("/api/health",get(health)).route("/api/security-status",get(security_status)).route("/api/overview",get(overview)).route("/api/services",get(services)).route("/api/ports",get(ports)).route("/api/processes",get(processes)).route("/api/docker",get(docker)).route("/api/storage",get(storage)).route("/api/sites",get(sites)).route("/api/server-location",get(server_location)).route("/api/speedtest",get(speedtest)).route("/api/package-updates",post(updates)).route("/api/package-updates/install",post(update_install)).route("/api/restart-check",get(restart_check)).route("/api/restart",post(restart)).layer(middleware::from_fn_with_state(app.clone(),require_access)).with_state(app);let addr:SocketAddr=format!("127.0.0.1:{}",cfg.port).parse().unwrap();let listener=tokio::net::TcpListener::bind(addr).await.unwrap();println!("Server Dashboard listening on {}",addr);axum::serve(listener,router).await.unwrap();}
 
